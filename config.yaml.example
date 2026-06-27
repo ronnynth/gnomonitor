@@ -1,17 +1,11 @@
-cometbft:
-  - hostname: "node-story-01"
-    http_url: "http://1.1.1.1:26657"
-    chain_name: "cosmos"
-    chain_id:
-    ws_endpoint: "/websocket"
-    node_version:
-    check_second: 8
-
-evm:
-  - hostname: "node-story-geth-01"
-    http_url: "http://1.2.2.1:8545"
-    ws_url: "ws://1.2.2.1:8546"
-    chain_name: "ethereum"
-    chain_id: "1"
+gno:
+  - hostname: "gno-test13-rpc"
+    http_url: "https://rpc.test13.testnets.gno.land"
+    chain_name: "gno-test13"
+    chain_id: ""
     node_version: ""
-    check_second: 20
+    protocol_name: "gno"
+    check_second: 5
+    signing_window: 50
+    auto_discover_validator: true
+    validator_addresses: []
