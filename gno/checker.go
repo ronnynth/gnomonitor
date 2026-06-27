@@ -3,6 +3,7 @@ package gno
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -74,8 +75,9 @@ func (c *Checker) Start() {
 func (c *Checker) PollOnce(ctx context.Context) error {
 	var pollErr error
 
-	status, statusErr := c.client.Status(ctx)
+	status, statusDuration, statusErr := c.client.status(ctx)
 	if statusErr != nil {
+		c.BaseChecker.RecordRequest("status", statusDuration, statusErr)
 		pollErr = errors.Join(pollErr, statusErr)
 	} else {
 		c.ChainId = status.Result.NodeInfo.Network
@@ -84,6 +86,7 @@ func (c *Checker) PollOnce(ctx context.Context) error {
 		c.Gno.NodeVersion = c.NodeVersion
 		c.BaseChecker.ChainId = c.ChainId
 		c.BaseChecker.NodeVersion = c.NodeVersion
+		c.BaseChecker.RecordRequest("status", statusDuration, nil)
 
 		discovered := ""
 		if c.AutoDiscoverValidator {
@@ -110,13 +113,6 @@ func (c *Checker) PollOnce(ctx context.Context) error {
 		pollErr = errors.Join(pollErr, err)
 	}
 
-	validators, validatorsErr := c.client.Validators(ctx)
-	if validatorsErr == nil {
-		c.recordValidators(validators)
-	} else {
-		pollErr = errors.Join(pollErr, validatorsErr)
-	}
-
 	block, blockErr := c.client.Block(ctx)
 	if blockErr != nil {
 		return errors.Join(pollErr, blockErr)
@@ -134,12 +130,30 @@ func (c *Checker) PollOnce(ctx context.Context) error {
 
 	c.recordGasFees(SummarizeGasFees(block.Result.Block.Data.Txs))
 
-	commit, commitErr := c.client.Commit(ctx)
+	validators, validatorsErr := c.client.ValidatorsAtHeight(ctx, blockHeight)
+	if validatorsErr == nil {
+		if err := ensureResponseHeight("validators", validators.Result.BlockHeight, blockHeight); err == nil {
+			c.recordValidators(validators)
+		} else {
+			validatorsErr = err
+			pollErr = errors.Join(pollErr, err)
+		}
+	} else {
+		pollErr = errors.Join(pollErr, validatorsErr)
+	}
+
+	commit, commitErr := c.client.CommitAtHeight(ctx, blockHeight)
+	if commitErr == nil {
+		if err := ensureResponseHeight("commit", commit.Result.SignedHeader.Header.Height, blockHeight); err != nil {
+			commitErr = err
+			pollErr = errors.Join(pollErr, err)
+		}
+	} else {
+		pollErr = errors.Join(pollErr, commitErr)
+	}
 	if validatorsErr == nil && commitErr == nil && blockHeight > 0 && blockHeight != c.lastHeight {
 		c.recordSigning(blockHeight, header.ProposerAddress, validators, commit)
 		c.lastHeight = blockHeight
-	} else if commitErr != nil {
-		pollErr = errors.Join(pollErr, commitErr)
 	}
 
 	if numTxs > 0 {
@@ -150,7 +164,6 @@ func (c *Checker) PollOnce(ctx context.Context) error {
 			base.BlockResultsAvailable.WithLabelValues(c.LabelValues()...).Set(1)
 		} else {
 			base.BlockResultsAvailable.WithLabelValues(c.LabelValues()...).Set(0)
-			pollErr = errors.Join(pollErr, err)
 		}
 	} else {
 		base.BlockResultsAvailable.WithLabelValues(c.LabelValues()...).Set(1)
@@ -159,6 +172,20 @@ func (c *Checker) PollOnce(ctx context.Context) error {
 	}
 
 	return pollErr
+}
+
+func ensureResponseHeight(endpointType string, got string, want int64) error {
+	if want <= 0 {
+		return nil
+	}
+	gotHeight, err := strconv.ParseInt(got, 10, 64)
+	if err != nil {
+		return fmt.Errorf("%s returned invalid height %q: %w", endpointType, got, err)
+	}
+	if gotHeight != want {
+		return fmt.Errorf("%s returned height %d, want %d", endpointType, gotHeight, want)
+	}
+	return nil
 }
 
 func (c *Checker) recordLatestBlock(height int64, blockTime time.Time) {
