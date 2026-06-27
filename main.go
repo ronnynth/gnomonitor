@@ -11,9 +11,9 @@ import (
 	"syscall"
 	"time"
 
-	_ "storymonitor/base"
-	"storymonitor/conf"
-	"storymonitor/sched"
+	_ "gnomonitor/base"
+	"gnomonitor/conf"
+	"gnomonitor/sched"
 
 	"github.com/golang/glog"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -22,11 +22,10 @@ import (
 
 var (
 	confPath string
-	ac       = conf.NodeConfig{}
+	appConf  = conf.NodeConfig{}
 )
 
 func init() {
-	// Initialize command line flags
 	flag.StringVar(&confPath, "conf", "./config.yaml", "config file path")
 	flag.Parse()
 }
@@ -36,52 +35,34 @@ func loadConf(path string) error {
 	if err != nil {
 		return fmt.Errorf("failed to read config file %s: %w", path, err)
 	}
-
-	if err := yaml.Unmarshal(yamlFile, &ac); err != nil {
+	if err := yaml.Unmarshal(yamlFile, &appConf); err != nil {
 		return fmt.Errorf("failed to parse config file %s: %w", path, err)
 	}
-
-	// Validate configuration
-	if err := validateConfig(&ac); err != nil {
+	appConf.ApplyDefaults()
+	if err := validateConfig(&appConf); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
 	}
-
 	return nil
 }
 
 func validateConfig(config *conf.NodeConfig) error {
-	if len(config.Evm) == 0 && len(config.Cometbft) == 0 {
-		return fmt.Errorf("no monitoring targets configured")
+	if !config.HasTargets() {
+		return fmt.Errorf("no gno monitoring targets configured")
 	}
-
-	// Validate EVM configurations
-	for i, evm := range config.Evm {
-		if evm.HostName == "" {
-			return fmt.Errorf("evm[%d]: hostname is required", i)
+	for i, target := range config.Gno {
+		if target == nil {
+			return fmt.Errorf("gno[%d]: target is nil", i)
 		}
-		if evm.HttpURL == "" {
-			return fmt.Errorf("evm[%d]: http_url is required", i)
+		if target.HostName == "" {
+			return fmt.Errorf("gno[%d]: hostname is required", i)
 		}
-		if evm.ChainName == "" {
-			return fmt.Errorf("evm[%d]: chain_name is required", i)
+		if target.HttpURL == "" {
+			return fmt.Errorf("gno[%d]: http_url is required", i)
 		}
-	}
-
-	// Validate CometBFT configurations
-	for i, cometbft := range config.Cometbft {
-		if cometbft.HostName == "" {
-			return fmt.Errorf("cometbft[%d]: hostname is required", i)
-		}
-		if cometbft.HttpURL == "" {
-			return fmt.Errorf("cometbft[%d]: http_url is required", i)
-		}
-		if cometbft.ChainName == "" {
-			return fmt.Errorf("cometbft[%d]: chain_name is required", i)
+		if target.ChainName == "" {
+			return fmt.Errorf("gno[%d]: chain_name is required", i)
 		}
 	}
-
-	// Beacon support removed for Story protocol-only monitor
-
 	return nil
 }
 
@@ -90,9 +71,8 @@ func setupHTTPServer() *http.Server {
 	mux.Handle("/metrics", promhttp.Handler())
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("OK"))
+		_, _ = w.Write([]byte("OK"))
 	})
-
 	return &http.Server{
 		Addr:         ":3002",
 		Handler:      mux,
@@ -109,79 +89,47 @@ func startPprofServer() {
 		WriteTimeout: 5 * time.Second,
 		IdleTimeout:  15 * time.Second,
 	}
-
 	go func() {
-		if err := pprofServer.ListenAndServe(); err != http.ErrServerClosed {
+		if err := pprofServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			glog.Errorf("pprof server error: %v", err)
 		}
 	}()
 }
 
 func gracefulShutdown(ctx context.Context, cancel context.CancelFunc, controller *sched.Controller, server *http.Server) {
-	// Wait for interrupt signals
 	term := make(chan os.Signal, 1)
 	signal.Notify(term, os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT)
-
 	sig := <-term
-	glog.Infof("Received signal %v, starting graceful shutdown...", sig)
+	glog.Infof("received signal %v, starting graceful shutdown", sig)
 
-	// Create shutdown timeout context
 	shutdownCtx, shutdownCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer shutdownCancel()
 
-	// Stop controller
-	glog.Info("Stopping controller...")
 	controller.Stop()
-
-	// Cancel application context
 	cancel()
-
-	// Shutdown HTTP server
-	glog.Info("Shutting down HTTP server...")
 	if err := server.Shutdown(shutdownCtx); err != nil {
-		glog.Errorf("Error during server shutdown: %v", err)
-	} else {
-		glog.Info("HTTP server shutdown completed")
+		glog.Errorf("server shutdown error: %v", err)
 	}
 }
 
 func main() {
 	defer glog.Flush()
 
-	// Load configuration
 	if err := loadConf(confPath); err != nil {
-		glog.Fatalf("Failed to load config: %v", err)
+		glog.Fatalf("failed to load config: %v", err)
 	}
 
-	glog.Infof("Loaded config from %s", confPath)
-	glog.Infof("Monitoring %d EVM chains, %d CometBFT chains",
-		len(ac.Evm), len(ac.Cometbft))
-
-	// Create application context
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Create controller
-	controller := sched.NewController(ctx, &ac)
-
-	// Setup HTTP server
+	controller := sched.NewController(ctx, &appConf)
 	server := setupHTTPServer()
-
-	// Start pprof server
 	startPprofServer()
-
-	// Start graceful shutdown handler
 	go gracefulShutdown(ctx, cancel, controller, server)
 
-	// Start controller
-	glog.Info("Starting blockchain monitor...")
 	controller.Start()
-
-	// Start HTTP server
 	glog.Infof("HTTP server listening on %s", server.Addr)
-	if err := server.ListenAndServe(); err != http.ErrServerClosed {
+	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		glog.Errorf("HTTP server error: %v", err)
 	}
-
-	glog.Info("Application shutdown completed")
 }
