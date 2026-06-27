@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,45 +32,30 @@ func NewRPCClient(baseURL string, metrics *base.BaseChecker) *RPCClient {
 func (c *RPCClient) Status(ctx context.Context) (*StatusResponse, error) {
 	var out StatusResponse
 	err := c.get(ctx, "status", "/status", nil, &out)
-	if err == nil && out.Error != nil {
-		err = fmt.Errorf("rpc status error %d: %s %s", out.Error.Code, out.Error.Message, out.Error.Data)
-	}
 	return &out, err
 }
 
 func (c *RPCClient) NetInfo(ctx context.Context) (*NetInfoResponse, error) {
 	var out NetInfoResponse
 	err := c.get(ctx, "net_info", "/net_info", nil, &out)
-	if err == nil && out.Error != nil {
-		err = fmt.Errorf("rpc net_info error %d: %s %s", out.Error.Code, out.Error.Message, out.Error.Data)
-	}
 	return &out, err
 }
 
 func (c *RPCClient) Validators(ctx context.Context) (*ValidatorsResponse, error) {
 	var out ValidatorsResponse
 	err := c.get(ctx, "validators", "/validators", nil, &out)
-	if err == nil && out.Error != nil {
-		err = fmt.Errorf("rpc validators error %d: %s %s", out.Error.Code, out.Error.Message, out.Error.Data)
-	}
 	return &out, err
 }
 
 func (c *RPCClient) Block(ctx context.Context) (*BlockResponse, error) {
 	var out BlockResponse
 	err := c.get(ctx, "block", "/block", nil, &out)
-	if err == nil && out.Error != nil {
-		err = fmt.Errorf("rpc block error %d: %s %s", out.Error.Code, out.Error.Message, out.Error.Data)
-	}
 	return &out, err
 }
 
 func (c *RPCClient) Commit(ctx context.Context) (*CommitResponse, error) {
 	var out CommitResponse
 	err := c.get(ctx, "commit", "/commit", nil, &out)
-	if err == nil && out.Error != nil {
-		err = fmt.Errorf("rpc commit error %d: %s %s", out.Error.Code, out.Error.Message, out.Error.Data)
-	}
 	return &out, err
 }
 
@@ -77,9 +63,6 @@ func (c *RPCClient) BlockResults(ctx context.Context, height int64) (*BlockResul
 	var out BlockResultsResponse
 	params := url.Values{"height": []string{fmt.Sprintf("%d", height)}}
 	err := c.get(ctx, "block_results", "/block_results", params, &out)
-	if err == nil && out.Error != nil {
-		err = fmt.Errorf("rpc block_results error %d: %s %s", out.Error.Code, out.Error.Message, out.Error.Data)
-	}
 	return &out, err
 }
 
@@ -110,7 +93,26 @@ func (c *RPCClient) get(ctx context.Context, endpointType string, path string, p
 		return err
 	}
 
-	if err = json.NewDecoder(resp.Body).Decode(out); err != nil {
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		c.metrics.RecordRequest(endpointType, duration, err)
+		return err
+	}
+
+	var envelope struct {
+		Error *rpcError `json:"error"`
+	}
+	if err = json.Unmarshal(body, &envelope); err != nil {
+		c.metrics.RecordRequest(endpointType, duration, err)
+		return err
+	}
+	if envelope.Error != nil {
+		err = fmt.Errorf("rpc %s error %d: %s %s", endpointType, envelope.Error.Code, envelope.Error.Message, envelope.Error.Data)
+		c.metrics.RecordRequest(endpointType, duration, err)
+		return err
+	}
+
+	if err = json.Unmarshal(body, out); err != nil {
 		c.metrics.RecordRequest(endpointType, duration, err)
 		return err
 	}

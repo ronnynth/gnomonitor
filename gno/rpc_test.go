@@ -56,3 +56,17 @@ func TestRPCClientBlockResultsHeightQuery(t *testing.T) {
 		t.Fatalf("height = %q, want 42", results.Result.Height)
 	}
 }
+
+func TestRPCClientBlockResultsRPCError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"","error":{"code":-32603,"message":"Internal error","data":"Could not find results for height #42"}}`))
+	}))
+	defer server.Close()
+
+	client := NewRPCClient(server.URL, &base.BaseChecker{})
+	if _, err := client.BlockResults(context.Background(), 42); err == nil {
+		t.Fatal("BlockResults returned nil error, want JSON-RPC error")
+	}
+}
