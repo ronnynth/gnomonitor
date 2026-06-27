@@ -81,7 +81,7 @@ Run:
 
 ```bash
 cd /Users/conan/blocknth/aiops/gnomonitor
-rg -n --glob '*.go' --glob 'go.mod' --glob 'go.sum' '"refer/|github.com/gnolang/tx-indexer|/Users/conan/blocknth/aiops/refer|replace .*refer' .
+rg -n --glob '*.go' --glob 'go.mod' --glob 'go.sum' 'refer/|github.com/gnolang/tx-indexer|/Users/conan/blocknth/aiops/refer|replace .*refer' .
 ```
 
 Expected: no matches.
@@ -2251,7 +2251,7 @@ Run:
 
 ```bash
 cd /Users/conan/blocknth/aiops/gnomonitor
-rg -n --glob '*.go' --glob 'go.mod' --glob 'go.sum' '"refer/|github.com/gnolang/tx-indexer|/Users/conan/blocknth/aiops/refer|replace .*refer' .
+rg -n --glob '*.go' --glob 'go.mod' --glob 'go.sum' 'refer/|github.com/gnolang/tx-indexer|/Users/conan/blocknth/aiops/refer|replace .*refer' .
 ```
 
 Expected: no matches.
@@ -2310,7 +2310,7 @@ Run:
 
 ```bash
 cd /Users/conan/blocknth/aiops/gnomonitor
-rg -n --glob '*.go' --glob 'go.mod' --glob 'go.sum' '"refer/|github.com/gnolang/tx-indexer|/Users/conan/blocknth/aiops/refer|replace .*refer' .
+rg -n --glob '*.go' --glob 'go.mod' --glob 'go.sum' 'refer/|github.com/gnolang/tx-indexer|/Users/conan/blocknth/aiops/refer|replace .*refer' .
 ```
 
 Expected: no matches.
