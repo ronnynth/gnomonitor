@@ -42,7 +42,7 @@ gno:
 ## Run
 
 ```bash
-./gnomonitor -conf ./config.yaml -logtostderr=true -v=5
+./gnomonitor -conf ./config.yaml -listen.addr :3002 -pprof.addr localhost:6062 -logtostderr=true -v=5
 ```
 
 Endpoints:
@@ -50,6 +50,10 @@ Endpoints:
 - Metrics: `http://localhost:3002/metrics`
 - Health: `http://localhost:3002/health`
 - pprof: `http://localhost:6062/debug/pprof/`
+
+`-listen.addr` controls the metrics/health HTTP bind address. For example,
+use `-listen.addr :9108` to expose metrics on port `9108`.
+Set `-pprof.addr ""` to disable pprof.
 
 ## Metrics
 

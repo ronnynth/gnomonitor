@@ -21,12 +21,16 @@ import (
 )
 
 var (
-	confPath string
-	appConf  = conf.NodeConfig{}
+	confPath   string
+	listenAddr string
+	pprofAddr  string
+	appConf    = conf.NodeConfig{}
 )
 
 func init() {
 	flag.StringVar(&confPath, "conf", "./config.yaml", "config file path")
+	flag.StringVar(&listenAddr, "listen.addr", ":3002", "HTTP listen address for /metrics and /health")
+	flag.StringVar(&pprofAddr, "pprof.addr", "localhost:6062", "pprof listen address; set empty to disable")
 	flag.Parse()
 }
 
@@ -66,7 +70,7 @@ func validateConfig(config *conf.NodeConfig) error {
 	return nil
 }
 
-func setupHTTPServer() *http.Server {
+func setupHTTPServer(addr string) *http.Server {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -74,7 +78,7 @@ func setupHTTPServer() *http.Server {
 		_, _ = w.Write([]byte("OK"))
 	})
 	return &http.Server{
-		Addr:         ":3002",
+		Addr:         addr,
 		Handler:      mux,
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
@@ -82,9 +86,12 @@ func setupHTTPServer() *http.Server {
 	}
 }
 
-func startPprofServer() {
+func startPprofServer(addr string) {
+	if addr == "" {
+		return
+	}
 	pprofServer := &http.Server{
-		Addr:         "localhost:6062",
+		Addr:         addr,
 		ReadTimeout:  5 * time.Second,
 		WriteTimeout: 5 * time.Second,
 		IdleTimeout:  15 * time.Second,
@@ -123,8 +130,8 @@ func main() {
 	defer cancel()
 
 	controller := sched.NewController(ctx, &appConf)
-	server := setupHTTPServer()
-	startPprofServer()
+	server := setupHTTPServer(listenAddr)
+	startPprofServer(pprofAddr)
 	go gracefulShutdown(ctx, cancel, controller, server)
 
 	controller.Start()
