@@ -1,186 +1,99 @@
-# Story Protocol Node Monitor
+# gnomonitor
 
-A monitoring tool for Story Protocol nodes supporting EVM-compatible and CometBFT-based networks. It exposes Prometheus metrics for node health, block processing delays, endpoint response times, and connection status.
+`gnomonitor` is a lightweight real-time Prometheus exporter for Gno/TM2 RPC nodes.
 
-## Features
+It polls Gno RPC endpoints and exports node health, latest block status, latest-block gas metrics, and in-memory validator block-signing window metrics.
 
-- **Story-focused**: Monitor EL and CL nodes used by Story Protocol
-- **Prometheus Metrics**: Export detailed metrics for monitoring and alerting
-- **Real-time Monitoring**: Subscribe to new blocks and track processing delays
-- **Health Checks**: Monitor endpoint availability and response times
-- **Grafana Integration**: Pre-built dashboard for visualization
+## Scope
 
-## Metrics Overview
+- Real-time RPC polling only.
+- No persistent storage.
+- No historical backfill.
+- No tx-indexer server.
+- No imports from local `refer/` repositories.
 
-The tool exports the following Prometheus metrics:
+## Build
 
-### Block Processing Metrics
-- `story_node_last_block_timestamp_seconds`: Timestamp of the last processed block
-- `story_node_block_processing_delay_seconds`: Delay between block creation and processing
-- `story_node_block_processing_delay_histogram_seconds`: Histogram of block processing delays
-
-### Node Health Metrics
-- `story_node_health_status`: Health status of node endpoints (1=healthy, 0=unhealthy)
-- `story_node_endpoint_response_time_milliseconds`: Current response time for endpoints
-- `story_node_endpoint_response_time_histogram_milliseconds`: Histogram of response times
-
-### Connection Metrics
-- `story_node_rpc_connections_count`: Total number of RPC connection attempts
-
-All metrics include labels for:
-- `chain_name`, `hostname`
-- `chain_id`, `node_version`, `protocol_name` (informational)
-- `endpoint_type`, `connection_type`, `result`
-
-## Installation
-
-### Prerequisites
-- Go 1.22 or later
-- Access to node RPC endpoints
-
-### Build from Source
 ```bash
-git clone https://github.com/ronnynth/storymonitor.git
-cd storymonitor
 go mod download
-go build -o storymonitor main.go
+go build -o gnomonitor main.go
 ```
 
-### Using Docker
-```bash
-docker build -t storymonitor .
-docker run -v $(pwd)/config.yaml:/app/config.yaml -p 3002:3002 storymonitor
-```
+## Configure
 
-## Configuration
-
-Create a `config.yaml` file based on the provided example:
+Create `config.yaml`:
 
 ```yaml
-# EVM-compatible chains
-evm:
-  - hostname: "story-geth-node-01"
-    http_url: "http://127.0.0.1:8545"
-    ws_url: "ws://127.0.0.1:8546"
-    chain_name: "story-aneid"
-    protocol_name: "story-geth"
+gno:
+  - hostname: "gno-test13-rpc"
+    http_url: "https://rpc.test13.testnets.gno.land"
+    chain_name: "gno-test13"
+    chain_id: ""
+    node_version: ""
+    protocol_name: "gno"
     check_second: 5
-
-# CometBFT-based chains
-cometbft:
-  - hostname: "story-node-01"
-    http_url: "http://127.0.0.1:26657"
-    chain_name: "story-aeneid"
-    protocol_name: "story"
-    ws_endpoint: "/websocket"
-    check_second: 5
+    signing_window: 50
+    auto_discover_validator: true
+    validator_addresses: []
 ```
 
-### Configuration Parameters
+`validator_addresses` accepts multiple Gno validator addresses. If `auto_discover_validator` is true, the checker also adds `/status.validator_info.address` when it exists.
 
-#### Common Parameters
-- `hostname`, `chain_name`
-- `chain_id` (auto-detected if empty), `node_version` (auto-detected)
-- `check_second`: Health check interval in seconds
-
-#### EVM-specific Parameters
-- `http_url`: HTTP JSON-RPC endpoint
-- `ws_url`: WebSocket JSON-RPC endpoint
-
-#### CometBFT-specific Parameters
-- `http_url`: CometBFT RPC endpoint
-- `ws_endpoint`: WebSocket endpoint path (default: "/websocket")
-
-## Usage
-
-### Running the Monitor
+## Run
 
 ```bash
-# Using default config file (./config.yaml)
-./storymonitor
-
-# Using custom config file
-./storymonitor -conf /path/to/config.yaml -logtostderr=true -v=5
+./gnomonitor -conf ./config.yaml -logtostderr=true -v=5
 ```
 
-### Command Line Options
-- `-conf`: Path to configuration file (default: "./config.yaml")
+Endpoints:
 
-### Accessing Metrics
-- Metrics endpoint: `http://localhost:3002/metrics`
-- Debug: `http://localhost:6062/debug/pprof/`
+- Metrics: `http://localhost:3002/metrics`
+- Health: `http://localhost:3002/health`
+- pprof: `http://localhost:6062/debug/pprof/`
 
-## Monitoring Setup
+## Metrics
 
-### Prometheus Configuration
+Node health:
+
+- `gno_node_health_status`
+- `gno_node_endpoint_response_time_milliseconds`
+- `gno_node_endpoint_response_time_histogram_milliseconds`
+- `gno_node_rpc_requests_total`
+- `gno_node_latest_block_height`
+- `gno_node_latest_block_timestamp_seconds`
+- `gno_node_block_delay_seconds`
+- `gno_node_catching_up`
+- `gno_node_peer_count`
+- `gno_node_validator_count`
+- `gno_node_total_voting_power`
+
+Latest block gas:
+
+- `gno_node_block_txs`
+- `gno_node_total_txs`
+- `gno_node_gas_wanted`
+- `gno_node_gas_used`
+- `gno_node_gas_fee_amount`
+- `gno_node_block_results_available`
+
+Validator signing:
+
+- `gno_validator_in_set`
+- `gno_validator_signing_window_count`
+- `gno_validator_signing_uptime_ratio`
+- `gno_validator_last_signed_timestamp_seconds`
+- `gno_validator_last_proposed_timestamp_seconds`
+- `gno_validator_signing_window_slot`
+
+Signing window metrics are in-memory only. They start empty each time the process starts and grow as new blocks are observed.
+
+## Prometheus
 
 ```yaml
 scrape_configs:
-  - job_name: 'story-nodes'
+  - job_name: "gno-nodes"
     static_configs:
-      - targets: ['localhost:3002']
+      - targets: ["localhost:3002"]
     scrape_interval: 15s
     metrics_path: /metrics
 ```
-
-### Alerting Rules
-
-```yaml
-groups:
-  - name: story-nodes
-    rules:
-      - alert: NodeDown
-        expr: story_node_health_status == 0
-        for: 2m
-        labels:
-          severity: critical
-        annotations:
-          summary: "Node {{ $labels.hostname }} is down"
-      
-      - alert: HighBlockDelay
-        expr: story_node_block_processing_delay_seconds > 10
-        for: 5m
-        labels:
-          severity: critical
-        annotations:
-          summary: "High block processing delay on {{ $labels.hostname }}"
-      
-      - alert: OldBlockAge
-        expr: story_node_last_block_timestamp_seconds > 60
-        for: 3m
-        labels:
-          severity: critical
-        annotations:
-          summary: "Old block age on {{ $labels.hostname }}"
-```
-
-## Grafana Dashboard
-
-A pre-configured Grafana dashboard is available in `grafana-dashboard.json` with Story metrics.
-
-## Development
-
-### Project Structure
-```
-storymonitor/
-├── base/                   # Core metrics definitions
-├── cometbft/               # CometBFT implementation
-├── conf/                   # Configuration structures
-├── evm/                    # EVM chain implementation
-├── sched/                  # Scheduler and controller
-├── config.yaml.example     # Configuration template
-├── grafana-dashboard.json  # Grafana dashboard
-└── main.go                 # Application entry point
-```
-
-### Adding New Chain Types
-1. Create a new package in the project root
-2. Implement the `base.CheckerTrait` interface
-3. Add configuration struct to `conf/conf.go`
-4. Register the new checker in `sched/sched.go`
-
-## Troubleshooting
-
-- Verify RPC endpoints are reachable
-- Reduce check intervals if needed
-- Use pprof for profiling: `http://localhost:6062/debug/pprof/`
