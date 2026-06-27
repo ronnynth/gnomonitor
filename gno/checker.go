@@ -2,6 +2,7 @@ package gno
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"time"
 
@@ -25,6 +26,7 @@ type Checker struct {
 	client             *RPCClient
 	validatorAddresses []string
 	windows            map[string]*SigningWindow
+	gasFeeDenoms       map[string]struct{}
 	lastHeight         int64
 }
 
@@ -40,6 +42,7 @@ func NewChecker(ctx context.Context, cfg *conf.Gno) *Checker {
 		ProtocolName:       cfg.ProtocolName,
 		validatorAddresses: MergeValidatorAddresses(cfg.ValidatorAddresses, ""),
 		windows:            make(map[string]*SigningWindow),
+		gasFeeDenoms:       make(map[string]struct{}),
 		BaseChecker: base.BaseChecker{
 			ChainName:    cfg.ChainName,
 			HostName:     cfg.HostName,
@@ -69,68 +72,74 @@ func (c *Checker) Start() {
 }
 
 func (c *Checker) PollOnce(ctx context.Context) error {
-	status, err := c.client.Status(ctx)
-	if err != nil {
-		return err
-	}
+	var pollErr error
 
-	c.ChainId = status.Result.NodeInfo.Network
-	c.NodeVersion = status.Result.NodeInfo.Version
-	c.Gno.ChainId = c.ChainId
-	c.Gno.NodeVersion = c.NodeVersion
-	c.BaseChecker.ChainId = c.ChainId
-	c.BaseChecker.NodeVersion = c.NodeVersion
-
-	discovered := ""
-	if c.AutoDiscoverValidator {
-		discovered = status.Result.ValidatorInfo.Address
-	}
-	c.validatorAddresses = MergeValidatorAddresses(c.ValidatorAddresses, discovered)
-	c.ensureWindows()
-
-	latestHeight, _ := strconv.ParseInt(status.Result.SyncInfo.LatestBlockHeight, 10, 64)
-	latestTime, _ := time.Parse(time.RFC3339Nano, status.Result.SyncInfo.LatestBlockTime)
-	base.LatestBlockHeight.WithLabelValues(c.LabelValues()...).Set(float64(latestHeight))
-	if !latestTime.IsZero() {
-		base.LatestBlockTimestamp.WithLabelValues(c.LabelValues()...).Set(float64(latestTime.Unix()))
-		base.BlockDelaySeconds.WithLabelValues(c.LabelValues()...).Set(time.Since(latestTime).Seconds())
-	}
-	if status.Result.SyncInfo.CatchingUp {
-		base.CatchingUp.WithLabelValues(c.LabelValues()...).Set(1)
+	status, statusErr := c.client.Status(ctx)
+	if statusErr != nil {
+		pollErr = errors.Join(pollErr, statusErr)
 	} else {
-		base.CatchingUp.WithLabelValues(c.LabelValues()...).Set(0)
+		c.ChainId = status.Result.NodeInfo.Network
+		c.NodeVersion = status.Result.NodeInfo.Version
+		c.Gno.ChainId = c.ChainId
+		c.Gno.NodeVersion = c.NodeVersion
+		c.BaseChecker.ChainId = c.ChainId
+		c.BaseChecker.NodeVersion = c.NodeVersion
+
+		discovered := ""
+		if c.AutoDiscoverValidator {
+			discovered = status.Result.ValidatorInfo.Address
+		}
+		c.validatorAddresses = MergeValidatorAddresses(c.ValidatorAddresses, discovered)
+		c.ensureWindows()
+
+		latestHeight, _ := strconv.ParseInt(status.Result.SyncInfo.LatestBlockHeight, 10, 64)
+		latestTime, _ := time.Parse(time.RFC3339Nano, status.Result.SyncInfo.LatestBlockTime)
+		c.recordLatestBlock(latestHeight, latestTime)
+		if status.Result.SyncInfo.CatchingUp {
+			base.CatchingUp.WithLabelValues(c.LabelValues()...).Set(1)
+		} else {
+			base.CatchingUp.WithLabelValues(c.LabelValues()...).Set(0)
+		}
 	}
 
 	if netInfo, err := c.client.NetInfo(ctx); err == nil {
 		if peers, parseErr := strconv.ParseFloat(netInfo.Result.NPeers, 64); parseErr == nil {
 			base.PeerCount.WithLabelValues(c.LabelValues()...).Set(peers)
 		}
+	} else {
+		pollErr = errors.Join(pollErr, err)
 	}
 
 	validators, validatorsErr := c.client.Validators(ctx)
 	if validatorsErr == nil {
 		c.recordValidators(validators)
+	} else {
+		pollErr = errors.Join(pollErr, validatorsErr)
 	}
 
 	block, blockErr := c.client.Block(ctx)
 	if blockErr != nil {
-		return blockErr
+		return errors.Join(pollErr, blockErr)
 	}
 	header := block.Result.Block.Header
 	blockHeight, _ := strconv.ParseInt(header.Height, 10, 64)
+	blockTime, _ := time.Parse(time.RFC3339Nano, header.Time)
 	numTxs, _ := strconv.ParseFloat(header.NumTxs, 64)
 	totalTxs, _ := strconv.ParseFloat(header.TotalTxs, 64)
+	if blockHeight > 0 {
+		c.recordLatestBlock(blockHeight, blockTime)
+	}
 	base.BlockTxs.WithLabelValues(c.LabelValues()...).Set(numTxs)
 	base.TotalTxs.WithLabelValues(c.LabelValues()...).Set(totalTxs)
 
-	for denom, amount := range SummarizeGasFees(block.Result.Block.Data.Txs) {
-		base.GasFeeAmount.WithLabelValues(c.LabelValues(denom)...).Set(float64(amount))
-	}
+	c.recordGasFees(SummarizeGasFees(block.Result.Block.Data.Txs))
 
 	commit, commitErr := c.client.Commit(ctx)
 	if validatorsErr == nil && commitErr == nil && blockHeight > 0 && blockHeight != c.lastHeight {
 		c.recordSigning(blockHeight, header.ProposerAddress, validators, commit)
 		c.lastHeight = blockHeight
+	} else if commitErr != nil {
+		pollErr = errors.Join(pollErr, commitErr)
 	}
 
 	if numTxs > 0 {
@@ -141,6 +150,7 @@ func (c *Checker) PollOnce(ctx context.Context) error {
 			base.BlockResultsAvailable.WithLabelValues(c.LabelValues()...).Set(1)
 		} else {
 			base.BlockResultsAvailable.WithLabelValues(c.LabelValues()...).Set(0)
+			pollErr = errors.Join(pollErr, err)
 		}
 	} else {
 		base.BlockResultsAvailable.WithLabelValues(c.LabelValues()...).Set(1)
@@ -148,7 +158,27 @@ func (c *Checker) PollOnce(ctx context.Context) error {
 		base.GasUsed.WithLabelValues(c.LabelValues()...).Set(0)
 	}
 
-	return nil
+	return pollErr
+}
+
+func (c *Checker) recordLatestBlock(height int64, blockTime time.Time) {
+	base.LatestBlockHeight.WithLabelValues(c.LabelValues()...).Set(float64(height))
+	if !blockTime.IsZero() {
+		base.LatestBlockTimestamp.WithLabelValues(c.LabelValues()...).Set(float64(blockTime.Unix()))
+		base.BlockDelaySeconds.WithLabelValues(c.LabelValues()...).Set(time.Since(blockTime).Seconds())
+	}
+}
+
+func (c *Checker) recordGasFees(fees map[string]int64) {
+	for denom := range c.gasFeeDenoms {
+		if _, ok := fees[denom]; !ok {
+			base.GasFeeAmount.WithLabelValues(c.LabelValues(denom)...).Set(0)
+		}
+	}
+	for denom, amount := range fees {
+		base.GasFeeAmount.WithLabelValues(c.LabelValues(denom)...).Set(float64(amount))
+		c.gasFeeDenoms[denom] = struct{}{}
+	}
 }
 
 func (c *Checker) recordValidators(validators *ValidatorsResponse) {
@@ -174,10 +204,10 @@ func (c *Checker) recordValidators(validators *ValidatorsResponse) {
 func (c *Checker) recordSigning(height int64, proposer string, validators *ValidatorsResponse, commit *CommitResponse) {
 	set := ValidatorSetMap(validators.Result.Validators)
 	precommits := PrecommitMap(commit.Result.SignedHeader.Commit.Precommits)
-	blockTime := time.Now()
 
 	for _, addr := range c.validatorAddresses {
 		status := ClassifySigningStatus(addr, proposer, set, precommits)
+		blockTime := time.Now()
 		if ts, ok := precommits[addr]; ok && !ts.IsZero() {
 			blockTime = ts
 		}

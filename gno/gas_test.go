@@ -1,6 +1,15 @@
 package gno
 
-import "testing"
+import (
+	"encoding/base64"
+	"testing"
+
+	txvm "gnomonitor/gno/gnotx/vm"
+
+	"github.com/gnolang/gno/tm2/pkg/amino"
+	"github.com/gnolang/gno/tm2/pkg/crypto"
+	"github.com/gnolang/gno/tm2/pkg/std"
+)
 
 func TestSummarizeBlockResults(t *testing.T) {
 	results := &BlockResultsResponse{
@@ -40,5 +49,25 @@ func TestSummarizeBlockResultsIgnoresBadNumbers(t *testing.T) {
 	}
 	if got.GasUsed != 3 {
 		t.Fatalf("GasUsed = %d, want 3", got.GasUsed)
+	}
+}
+
+func TestSummarizeGasFeesDecodesVMCall(t *testing.T) {
+	caller := crypto.AddressFromPreimage([]byte("caller"))
+	tx := std.NewTx(
+		[]std.Msg{txvm.MsgCall{Caller: caller, PkgPath: "gno.land/r/demo/test", Func: "Render"}},
+		std.NewFee(1000, std.Coin{Denom: "ugnot", Amount: 42}),
+		nil,
+		"",
+	)
+
+	raw, err := amino.Marshal(tx)
+	if err != nil {
+		t.Fatalf("Marshal returned error: %v", err)
+	}
+
+	fees := SummarizeGasFees([]string{base64.StdEncoding.EncodeToString(raw)})
+	if fees["ugnot"] != 42 {
+		t.Fatalf("ugnot fee = %d, want 42", fees["ugnot"])
 	}
 }

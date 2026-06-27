@@ -4,7 +4,13 @@ import (
 	"encoding/base64"
 	"strconv"
 
+	_ "gnomonitor/gno/gnotx/bank"
+	_ "gnomonitor/gno/gnotx/vm"
+
 	"github.com/gnolang/gno/tm2/pkg/amino"
+	_ "github.com/gnolang/gno/tm2/pkg/crypto/ed25519"
+	_ "github.com/gnolang/gno/tm2/pkg/crypto/multisig"
+	_ "github.com/gnolang/gno/tm2/pkg/crypto/secp256k1"
 	"github.com/gnolang/gno/tm2/pkg/std"
 )
 

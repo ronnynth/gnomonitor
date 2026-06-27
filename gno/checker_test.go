@@ -50,3 +50,63 @@ func TestCheckerPollOnceUpdatesMetadata(t *testing.T) {
 		t.Fatalf("validatorAddresses = %#v, want [g1status]", checker.validatorAddresses)
 	}
 }
+
+func TestCheckerPollOnceContinuesWhenStatusFails(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/status":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"status down"}`))
+		case "/net_info":
+			_, _ = w.Write([]byte(`{"result":{"n_peers":"3"}}`))
+		case "/validators":
+			_, _ = w.Write([]byte(`{"result":{"block_height":"100","validators":[{"address":"g1status","voting_power":"10"}]}}`))
+		case "/block":
+			_, _ = w.Write([]byte(`{"result":{"block":{"header":{"chain_id":"test-13","height":"100","time":"2026-06-27T04:15:39Z","num_txs":"0","total_txs":"22","proposer_address":"g1status"},"data":{"txs":[]}}}}`))
+		case "/commit":
+			_, _ = w.Write([]byte(`{"result":{"signed_header":{"header":{"height":"100"},"commit":{"precommits":[{"validator_address":"g1status","timestamp":"2026-06-27T04:15:40Z"}]}}}}`))
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	checker := NewChecker(context.Background(), &conf.Gno{
+		HostName:           "node",
+		HttpURL:            server.URL,
+		ChainName:          "gno",
+		SigningWindow:      50,
+		ValidatorAddresses: []string{"g1status"},
+	})
+
+	if err := checker.PollOnce(context.Background()); err == nil {
+		t.Fatal("PollOnce returned nil error, want status error after partial collection")
+	}
+	if checker.lastHeight != 100 {
+		t.Fatalf("lastHeight = %d, want 100", checker.lastHeight)
+	}
+
+	counts := checker.windows["g1status"].Counts()
+	if counts[StatusProposed] != 1 {
+		t.Fatalf("proposed count = %d, want 1", counts[StatusProposed])
+	}
+}
+
+func TestCheckerRecordGasFeesClearsMissingDenoms(t *testing.T) {
+	checker := NewChecker(context.Background(), &conf.Gno{
+		HostName:  "node",
+		HttpURL:   "http://127.0.0.1:26657",
+		ChainName: "gno",
+	})
+
+	checker.recordGasFees(map[string]int64{"ugnot": 10})
+	if _, ok := checker.gasFeeDenoms["ugnot"]; !ok {
+		t.Fatal("ugnot denom was not tracked")
+	}
+
+	checker.recordGasFees(map[string]int64{})
+	if _, ok := checker.gasFeeDenoms["ugnot"]; !ok {
+		t.Fatal("ugnot denom should remain tracked so later empty blocks can clear the gauge")
+	}
+}
