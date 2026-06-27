@@ -1,0 +1,10 @@
+docs/
+
+gnomonitor
+*.test
+*.out
+coverage.*
+
+config.yaml
+
+.DS_Store
